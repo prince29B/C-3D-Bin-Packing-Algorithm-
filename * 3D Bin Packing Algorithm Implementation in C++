@@ -1,0 +1,590 @@
+/**
+ * 3D Bin Packing Algorithm Implementation in C++
+ *
+ * This program implements a sophisticated 3D bin packing optimization system
+ * using dual-heuristic algorithms (First Fit Decreasing and Best Fit Decreasing)
+ * with 6-axis rotational transformations for maximum space utilization.
+ *
+ * Features:
+ * - Object-oriented design with smart pointer memory management
+ * - Support for 6 different item rotation states
+ * - Weight and dimensional constraint validation
+ * - Automatic algorithm selection for optimal results
+ */
+
+#include <iostream>     // Standard I/O operations
+#include <vector>       // Dynamic array containers
+#include <algorithm>    // Sorting and algorithm utilities
+#include <string>       // String manipulation
+#include <memory>       // Smart pointer management
+#include <iomanip>      // I/O formatting (precision, fixed point)
+#include <cmath>        // Mathematical functions
+
+/**
+ * Item Class - Represents a 3D object to be packed
+ *
+ * Manages item properties including dimensions, weight, rotation state,
+ * and position within containers. Supports 6 different rotation orientations
+ * for optimal space utilization.
+ */
+class Item {
+private:
+    // Core item identification and properties
+    std::string name;                                           // Item identifier
+    double originalLength, originalBreadth, originalHeight;     // Original dimensions (immutable)
+    double length, breadth, height, weight;                     // Current dimensions and weight
+    int rotationType;                                           // Current rotation state (0-5)
+    double x, y, z;                                            // Position coordinates in container
+    bool packed;                                               // Packing status flag
+
+public:
+    /**
+     * Constructor - Initialize item with dimensions and optional weight
+     * @param n Item name/identifier
+     * @param l Length dimension
+     * @param b Breadth dimension
+     * @param h Height dimension
+     * @param w Weight (default: 0.0)
+     */
+    Item(const std::string& n, double l, double b, double h, double w = 0.0)
+        : name(n), originalLength(l), originalBreadth(b), originalHeight(h),
+          length(l), breadth(b), height(h), weight(w), rotationType(0),
+          x(0), y(0), z(0), packed(false) {}
+
+    /**
+     * Rotation Structure - Defines a specific rotation configuration
+     * Contains the transformed dimensions and rotation type identifier
+     */
+    struct Rotation {
+        double length, breadth, height;     // Transformed dimensions
+        int type;                          // Rotation type identifier (0-5)
+    };
+
+    /**
+     * Generate All Possible Rotations
+     *
+     * Creates vector of all 6 possible 3D rotations around different axes.
+     * This enables the algorithm to find optimal orientations for packing.
+     *
+     * @return Vector containing all rotation configurations
+     */
+    std::vector<Rotation> getAllRotations() const {
+        return {
+            {originalLength, originalBreadth, originalHeight, 0}, // Original orientation
+            {originalLength, originalHeight, originalBreadth, 1}, // 90� rotation around X-axis
+            {originalBreadth, originalLength, originalHeight, 2}, // 90� rotation around Z-axis
+            {originalBreadth, originalHeight, originalLength, 3}, // 90� rotation around Y-axis
+            {originalHeight, originalBreadth, originalLength, 4}, // 180� rotation around Y-axis
+            {originalHeight, originalLength, originalBreadth, 5}  // 270� rotation around Y-axis
+        };
+    }
+
+    /**
+     * Apply Specific Rotation to Item
+     *
+     * Updates item's current dimensions based on selected rotation type.
+     * Validates rotation type before applying transformation.
+     *
+     * @param type Rotation type (0-5)
+     */
+    void setRotation(int type) {
+        auto rotations = getAllRotations();
+        if (type >= 0 && type < rotations.size()) {
+            length = rotations[type].length;
+            breadth = rotations[type].breadth;
+            height = rotations[type].height;
+            rotationType = type;
+        }
+    }
+
+    /**
+     * Calculate Item Volume
+     * @return Current volume (length � breadth � height)
+     */
+    double getVolume() const { return length * breadth * height; }
+
+    // Accessor Methods - Provide read-only access to private members
+    const std::string& getName() const { return name; }
+    double getLength() const { return length; }
+    double getBreadth() const { return breadth; }
+    double getHeight() const { return height; }
+    double getWeight() const { return weight; }
+    int getRotationType() const { return rotationType; }
+    bool isPacked() const { return packed; }
+
+    // Mutator Methods - Allow controlled modification of item state
+    void setPacked(bool p) { packed = p; }
+    void setPosition(double px, double py, double pz) { x = px; y = py; z = pz; }
+};
+
+/**
+ * Box Class - Represents a container for packing items
+ *
+ * Manages container properties including dimensions, weight capacity,
+ * and tracks contained items with utilization metrics.
+ */
+class Box {
+private:
+    std::string name;                               // Box type identifier
+    double l, b, h, weightCapacity;                // Dimensions and weight limit
+    std::vector<std::shared_ptr<Item>> items;      // Collection of packed items
+    double usedWeight, usedVolume;                 // Current utilization metrics
+
+public:
+    /**
+     * Constructor - Initialize box with dimensions and weight capacity
+     * @param n Box name/type
+     * @param length Box length
+     * @param breadth Box breadth
+     * @param height Box height
+     * @param capacity Weight capacity (default: 1000.0)
+     */
+    Box(const std::string& n, double length, double breadth, double height, double capacity = 1000.0)
+        : name(n), l(length), b(breadth), h(height), weightCapacity(capacity),
+          usedWeight(0.0), usedVolume(0.0) {}
+
+    /**
+     * Constraint Validation - Check if item can fit in box
+     *
+     * Validates both dimensional and weight constraints for a specific
+     * item rotation configuration.
+     *
+     * @param item Item to be tested
+     * @param rotation Specific rotation configuration
+     * @return True if item can fit, false otherwise
+     */
+    bool canFitItem(const Item& item, const Item::Rotation& rotation) const {
+        // Check dimensional constraints - item must fit within box boundaries
+        if (rotation.length > l || rotation.breadth > b || rotation.height > h) {
+            return false;
+        }
+        // Check weight constraints - total weight must not exceed capacity
+        if (usedWeight + item.getWeight() > weightCapacity) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Add Item to Box
+     *
+     * Adds item to container and updates utilization metrics.
+     * Marks item as packed and updates weight/volume usage.
+     *
+     * @param item Smart pointer to item being added
+     */
+    void addItem(std::shared_ptr<Item> item) {
+        items.push_back(item);                    // Add to collection
+        usedWeight += item->getWeight();          // Update weight utilization
+        usedVolume += item->getVolume();          // Update volume utilization
+        item->setPacked(true);                    // Mark item as packed
+    }
+
+    // Volume and Capacity Calculations
+    double getVolume() const { return l * b * h; }                           // Total box volume
+    double getRemainingWeight() const { return weightCapacity - usedWeight; } // Available weight capacity
+    double getRemainingVolume() const { return getVolume() - usedVolume; }    // Available volume
+
+    // Accessor Methods - Provide read-only access to box properties
+    const std::string& getName() const { return name; }
+    const std::vector<std::shared_ptr<Item>>& getItems() const { return items; }
+    double getL() const { return l; }
+    double getB() const { return b; }
+    double getH() const { return h; }
+    double getUsedWeight() const { return usedWeight; }
+    double getUsedVolume() const { return usedVolume; }
+    size_t getItemCount() const { return items.size(); }
+};
+
+/**
+ * BinPacker3D Class - Main 3D bin packing algorithm implementation
+ *
+ * Implements sophisticated packing algorithms including First Fit Decreasing (FFD)
+ * and Best Fit Decreasing (BFD) with automatic optimization selection.
+ * Manages collections of items and boxes with comprehensive packing logic.
+ */
+class BinPacker3D {
+private:
+    // Core Data Collections
+    std::vector<Box> boxTemplates;                          // Available box types
+    std::vector<std::shared_ptr<Item>> items;              // Items to be packed
+    std::vector<std::unique_ptr<Box>> usedBoxes;           // Active containers
+    std::vector<std::shared_ptr<Item>> packedItems;        // Successfully packed items
+    std::vector<std::shared_ptr<Item>> unpackedItems;      // Items that couldn't be packed
+
+    /**
+     * Attempt to Pack Item in Specific Box
+     *
+     * Tries all possible rotations to find a suitable fit for the item
+     * in the specified box. Updates item rotation and position on success.
+     *
+     * @param item Smart pointer to item being packed
+     * @param box Reference to target box
+     * @return True if successfully packed, false otherwise
+     */
+    bool tryPackItemInBox(std::shared_ptr<Item> item, Box& box) {
+        auto rotations = item->getAllRotations();           // Get all possible rotations
+        for (const auto& rotation : rotations) {
+            if (box.canFitItem(*item, rotation)) {          // Check if rotation fits
+                item->setRotation(rotation.type);           // Apply successful rotation
+                item->setPosition(0, 0, 0);                 // Set position (simplified to origin)
+                box.addItem(item);                          // Add item to box
+                return true;                                // Success
+            }
+        }
+        return false;                                       // No suitable rotation found
+    }
+
+    /**
+     * Best Fit Algorithm - Find box with minimal wasted space
+     *
+     * Searches through existing boxes to find the one that would result
+     * in the least wasted space when the item is added.
+     *
+     * @param item Item to find best fit for
+     * @return Pointer to best fitting box, nullptr if none found
+     */
+    Box* findBestFitBox(const Item& item) {
+        Box* bestBox = nullptr;
+        double bestWaste = std::numeric_limits<double>::max();      // Initialize to maximum value
+
+        // Iterate through all used boxes
+        for (auto& box : usedBoxes) {
+            auto rotations = item.getAllRotations();
+            for (const auto& rotation : rotations) {
+                if (box->canFitItem(item, rotation)) {
+                    // Calculate wasted space for this configuration
+                    double waste = box->getRemainingVolume() - item.getVolume();
+                    if (waste < bestWaste) {                        // Update if better fit found
+                        bestWaste = waste;
+                        bestBox = box.get();
+                    }
+                }
+            }
+        }
+        return bestBox;
+    }
+
+    /**
+     * First Fit Algorithm - Find first box that can accommodate item
+     *
+     * Returns the first existing box that can fit the item in any rotation.
+     * More efficient than best fit but potentially less optimal.
+     *
+     * @param item Item to find fit for
+     * @return Pointer to first suitable box, nullptr if none found
+     */
+    Box* findFirstFitBox(const Item& item) {
+        for (auto& box : usedBoxes) {
+            auto rotations = item.getAllRotations();
+            for (const auto& rotation : rotations) {
+                if (box->canFitItem(item, rotation)) {
+                    return box.get();                               // Return first fit
+                }
+            }
+        }
+        return nullptr;                                             // No fit found
+    }
+
+    /**
+     * Find Best Box Template for New Container
+     *
+     * Searches through available box templates to find the most
+     * space-efficient container for the item.
+     *
+     * @param item Item to find template for
+     * @return Pointer to best template, nullptr if none suitable
+     */
+    const Box* findBestBoxTemplate(const Item& item) const {
+        const Box* bestTemplate = nullptr;
+        double bestWaste = std::numeric_limits<double>::max();
+
+        // Evaluate each box template
+        for (const auto& boxTemplate : boxTemplates) {
+            auto rotations = item.getAllRotations();
+            for (const auto& rotation : rotations) {
+                if (boxTemplate.canFitItem(item, rotation)) {
+                    // Calculate waste for this template
+                    double waste = boxTemplate.getVolume() - item.getVolume();
+                    if (waste < bestWaste) {
+                        bestWaste = waste;
+                        bestTemplate = &boxTemplate;
+                    }
+                }
+            }
+        }
+        return bestTemplate;
+    }
+
+public:
+    /**
+     * Set Available Box Templates
+     *
+     * Configures the available container types and sorts them by volume
+     * for optimization purposes (smaller boxes first).
+     *
+     * @param boxes Vector of available box templates
+     */
+    void setBoxTemplates(const std::vector<Box>& boxes) {
+        boxTemplates = boxes;
+        // Sort templates by volume (ascending) for efficient selection
+        std::sort(boxTemplates.begin(), boxTemplates.end(),
+                  [](const Box& a, const Box& b) {
+                      return a.getVolume() < b.getVolume();
+                  });
+    }
+
+    /**
+     * Set Items to be Packed
+     * @param itemList Vector of items to pack
+     */
+    void setItems(const std::vector<std::shared_ptr<Item>>& itemList) {
+        items = itemList;
+    }
+
+    /**
+     * Packing Result Structure - Contains algorithm performance metrics
+     */
+    struct PackingResult {
+        int totalBoxesUsed;          // Number of containers used
+        int packedItemsCount;        // Successfully packed items
+        int unpackedItemsCount;      // Items that couldn't be packed
+        double packingEfficiency;    // Space utilization percentage
+        std::string algorithmUsed;   // Algorithm that generated this result
+    };
+
+    /**
+     * First Fit Decreasing Algorithm Implementation
+     *
+     * Sorts items by volume (largest first) and attempts to pack each item
+     * in the first available box that can accommodate it. Creates new boxes
+     * as needed when existing ones are insufficient.
+     *
+     * @return PackingResult containing algorithm performance metrics
+     */
+    PackingResult packFirstFitDecreasing() {
+        // Sort items by volume in decreasing order (largest first)
+        auto sortedItems = items;
+        std::sort(sortedItems.begin(), sortedItems.end(),
+                  [](const std::shared_ptr<Item>& a, const std::shared_ptr<Item>& b) {
+                      return a->getVolume() > b->getVolume();
+                  });
+
+        // Reset collections for fresh packing attempt
+        usedBoxes.clear();
+        packedItems.clear();
+        unpackedItems.clear();
+
+        // Process each item in sorted order
+        for (auto& item : sortedItems) {
+            item->setPacked(false);                         // Reset packing status
+            bool packed = false;
+
+            // Try existing boxes first (First Fit strategy)
+            Box* targetBox = findFirstFitBox(*item);
+            if (targetBox && tryPackItemInBox(item, *targetBox)) {
+                packed = true;
+            } else {
+                // Try creating new box if existing ones don't fit
+                const Box* bestTemplate = findBestBoxTemplate(*item);
+                if (bestTemplate) {
+                    auto newBox = std::make_unique<Box>(*bestTemplate);
+                    if (tryPackItemInBox(item, *newBox)) {
+                        usedBoxes.push_back(std::move(newBox));     // Add new box to collection
+                        packed = true;
+                    }
+                }
+            }
+
+            // Categorize item based on packing success
+            if (packed) {
+                packedItems.push_back(item);
+            } else {
+                unpackedItems.push_back(item);
+            }
+        }
+
+        return calculateResult("First Fit Decreasing");
+    }
+
+    /**
+     * Best Fit Decreasing Algorithm Implementation
+     *
+     * Similar to FFD but selects the box that minimizes wasted space
+     * rather than the first available box. Generally produces better
+     * space utilization at the cost of increased computation time.
+     *
+     * @return PackingResult containing algorithm performance metrics
+     */
+    PackingResult packBestFitDecreasing() {
+        // Sort items by volume (decreasing order)
+        auto sortedItems = items;
+        std::sort(sortedItems.begin(), sortedItems.end(),
+                  [](const std::shared_ptr<Item>& a, const std::shared_ptr<Item>& b) {
+                      return a->getVolume() > b->getVolume();
+                  });
+
+        // Reset collections
+        usedBoxes.clear();
+        packedItems.clear();
+        unpackedItems.clear();
+
+        // Process each item with Best Fit strategy
+        for (auto& item : sortedItems) {
+            item->setPacked(false);
+            bool packed = false;
+
+            // Try existing boxes with best fit selection
+            Box* targetBox = findBestFitBox(*item);
+            if (targetBox && tryPackItemInBox(item, *targetBox)) {
+                packed = true;
+            } else {
+                // Try new box if no existing box provides good fit
+                const Box* bestTemplate = findBestBoxTemplate(*item);
+                if (bestTemplate) {
+                    auto newBox = std::make_unique<Box>(*bestTemplate);
+                    if (tryPackItemInBox(item, *newBox)) {
+                        usedBoxes.push_back(std::move(newBox));
+                        packed = true;
+                    }
+                }
+            }
+
+            // Categorize packing result
+            if (packed) {
+                packedItems.push_back(item);
+            } else {
+                unpackedItems.push_back(item);
+            }
+        }
+
+        return calculateResult("Best Fit Decreasing");
+    }
+
+    /**
+     * Main Packing Function - Dual Algorithm Optimization
+     *
+     * Runs both FFD and BFD algorithms and automatically selects
+     * the result that uses fewer boxes. This ensures optimal
+     * container utilization across different item distributions.
+     *
+     * @return Best packing result from both algorithms
+     */
+    PackingResult pack() {
+        auto ffdResult = packFirstFitDecreasing();      // Execute First Fit Decreasing
+        auto bfdResult = packBestFitDecreasing();       // Execute Best Fit Decreasing
+
+        // Return result with fewer boxes used (primary optimization criterion)
+        return (ffdResult.totalBoxesUsed <= bfdResult.totalBoxesUsed) ? ffdResult : bfdResult;
+    }
+
+    /**
+     * Display Comprehensive Packing Results
+     *
+     * Outputs detailed statistics including algorithm used, box utilization,
+     * packing efficiency, and lists of unpacked items if any.
+     *
+     * @param result Packing result to display
+     */
+    void displayResults(const PackingResult& result) const {
+        std::cout << "\n=== PACKING RESULTS ===" << std::endl;
+        std::cout << "Algorithm Used: " << result.algorithmUsed << std::endl;
+        std::cout << "Total Boxes Used: " << result.totalBoxesUsed << std::endl;
+        std::cout << "Items Packed: " << result.packedItemsCount << "/" << items.size() << std::endl;
+        std::cout << "Packing Efficiency: " << std::fixed << std::setprecision(2)
+                  << result.packingEfficiency << "%" << std::endl;
+
+        // Display unpacked items if any exist
+        if (!unpackedItems.empty()) {
+            std::cout << "\nUnpacked Items (" << unpackedItems.size() << "):" << std::endl;
+            for (const auto& item : unpackedItems) {
+                std::cout << "- " << item->getName() << std::endl;
+            }
+        }
+
+        // Display detailed box utilization information
+        std::cout << "\nBox Usage Details:" << std::endl;
+        for (size_t i = 0; i < usedBoxes.size(); ++i) {
+            const auto& box = usedBoxes[i];
+            std::cout << "Box " << (i+1) << " (" << box->getName() << "): "
+                      << box->getItemCount() << " items, "
+                      << std::fixed << std::setprecision(1) << box->getUsedWeight() << "kg" << std::endl;
+        }
+    }
+
+private:
+    /**
+     * Calculate Algorithm Performance Metrics
+     *
+     * Computes comprehensive statistics including space utilization
+     * efficiency and item packing success rates.
+     *
+     * @param algorithm Name of algorithm used
+     * @return PackingResult structure with calculated metrics
+     */
+    PackingResult calculateResult(const std::string& algorithm) const {
+        double totalBoxVolume = 0.0;        // Total volume of all used boxes
+        double totalItemVolume = 0.0;       // Total volume of all packed items
+
+        // Calculate volume utilization across all boxes
+        for (const auto& box : usedBoxes) {
+            totalBoxVolume += box->getVolume();
+            totalItemVolume += box->getUsedVolume();
+        }
+
+        // Calculate packing efficiency as percentage
+        double efficiency = (totalBoxVolume > 0) ? (totalItemVolume / totalBoxVolume) * 100.0 : 0.0;
+
+        // Return comprehensive result structure
+        return {
+            static_cast<int>(usedBoxes.size()),         // Total boxes used
+            static_cast<int>(packedItems.size()),       // Successfully packed items
+            static_cast<int>(unpackedItems.size()),     // Failed to pack items
+            efficiency,                                 // Space utilization efficiency
+            algorithm                                   // Algorithm identifier
+        };
+    }
+};
+
+/**
+ * Main Function - Demonstrates 3D Bin Packing System
+ *
+ * Creates sample dataset with various item sizes and container types,
+ * then executes the packing algorithm and displays comprehensive results.
+ */
+int main() {
+    // Create sample items with diverse dimensions and weights
+    std::vector<std::shared_ptr<Item>> items = {
+        std::make_shared<Item>("Item1", 10, 5, 3, 2.0),    // Long rectangular item
+        std::make_shared<Item>("Item2", 8, 4, 2, 1.0),     // Medium flat item
+        std::make_shared<Item>("Item3", 6, 6, 4, 1.5),     // Square-based item
+        std::make_shared<Item>("Item4", 4, 4, 4, 0.8),     // Cubic item
+        std::make_shared<Item>("Item5", 12, 3, 2, 1.2),    // Long thin item
+        std::make_shared<Item>("Item6", 7, 3, 5, 0.9)      // Tall narrow item
+    };
+
+    // Create sample box types with different capacities
+    std::vector<Box> boxes = {
+        Box("SmallBox", 12, 8, 6, 5.0),      // Compact container
+        Box("MediumBox", 15, 10, 8, 8.0),    // Standard container
+        Box("LargeBox", 20, 15, 12, 15.0)    // High-capacity container
+    };
+
+    // Display initial problem parameters
+    std::cout << "=== 3D BIN PACKING OPTIMIZATION ===" << std::endl;
+    std::cout << "Items to pack: " << items.size() << std::endl;
+    std::cout << "Available box types: " << boxes.size() << std::endl;
+
+    // Initialize and configure packing system
+    BinPacker3D packer;
+    packer.setBoxTemplates(boxes);      // Set available container types
+    packer.setItems(items);             // Set items to be packed
+
+    // Execute optimized packing algorithm
+    auto result = packer.pack();
+
+    // Display comprehensive results
+    packer.displayResults(result);
+
+    return 0;                           // Successful program termination
+}
